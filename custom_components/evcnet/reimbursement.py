@@ -236,6 +236,7 @@ class MobileReimbursementClient:
         self._token: str | None = None
         self._token_expires = 0.0
         self._retry_after: dict[str, float] = {}
+        self._last_error: dict[str, str] = {}
 
     async def _request(self, body: dict[str, Any], *, authenticated: bool) -> dict:
         """Reject redirects and redact errors rather than logging response bodies."""
@@ -291,7 +292,8 @@ class MobileReimbursementClient:
 
     def _check_cooldown(self, operation: str) -> None:
         if time.monotonic() < self._retry_after.get(operation, 0.0):
-            raise ReimbursementError("Mobile source is in retry cooldown")
+            reason = self._last_error.get(operation, "earlier failure")
+            raise ReimbursementError(f"Mobile source is in retry cooldown: {reason}")
 
     def _start_cooldown(self, operation: str, err: ReimbursementError) -> None:
         if isinstance(err, ReimbursementBlocked):
@@ -299,8 +301,10 @@ class MobileReimbursementClient:
             until = time.monotonic() + BLOCKED_RETRY_SECONDS
             for name in ("tariff", "invoices"):
                 self._retry_after[name] = max(self._retry_after.get(name, 0.0), until)
+                self._last_error[name] = str(err)
             return
         self._retry_after[operation] = time.monotonic() + REFRESH_SECONDS
+        self._last_error[operation] = str(err)
 
     async def get_tariff(self, spot_id: str) -> float:
         """Fetch the home charging compensation tariff for one charge station."""

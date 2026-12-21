@@ -260,6 +260,6 @@ async def test_forbidden_backs_off_every_operation() -> None:
         await client.get_tariff("spot-1")
     with pytest.raises(ReimbursementError, match="cooldown"):
         await client.get_tariff("spot-1")
-    with pytest.raises(ReimbursementError, match="cooldown"):
+    with pytest.raises(ReimbursementError, match=r"cooldown: .*HTTP 403"):
         await client.get_invoices(date(2025, 1, 1))
     assert session.post.call_count == 1
