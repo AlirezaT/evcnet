@@ -15,6 +15,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_MOBILE_ENDPOINT,
     CONF_MOBILE_REIMBURSEMENT,
+    CONF_REIMBURSEMENT_TARIFF,
     CONF_REIMBURSEMENT_VAT,
     CONF_REIMBURSEMENT_VAT_ENABLED,
     DEFAULT_BASE_URL,
@@ -58,6 +59,10 @@ def _reimbursement_schema(options: Mapping[str, Any]) -> vol.Schema:
                 CONF_REIMBURSEMENT_VAT,
                 default=options.get(CONF_REIMBURSEMENT_VAT, 0),
             ): vol.All(vol.Coerce(float), vol.Range(min=0, max=100)),
+            vol.Required(
+                CONF_REIMBURSEMENT_TARIFF,
+                default=options.get(CONF_REIMBURSEMENT_TARIFF, 0),
+            ): vol.All(vol.Coerce(float), vol.Range(min=0, max=5)),
         }
     )
 

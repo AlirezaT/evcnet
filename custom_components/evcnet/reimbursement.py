@@ -17,6 +17,8 @@ from .utils import parse_locale_number
 FIFTYFIVE_APPLICATION_ID = "dd6ee167-17d0-4bea-877d-9156bd5917dd"
 REFRESH_SECONDS = 900
 INVOICE_REFRESH_SECONDS = 6 * 3600
+# The server refusing every request (HTTP 403) won't fix itself in minutes.
+BLOCKED_RETRY_SECONDS = 6 * 3600
 REIMBURSEMENT_BILLING_TYPES = frozenset({"Reimbursement", "ReimbursementPayout"})
 
 _LOGIN_QUERY = (
@@ -37,6 +39,10 @@ _INVOICES_QUERY = (
 
 class ReimbursementError(Exception):
     """The optional mobile tariff source could not supply a current value."""
+
+
+class ReimbursementBlocked(ReimbursementError):
+    """The mobile API refuses this client (HTTP 403); retry only after a long pause."""
 
 
 @dataclass(frozen=True)
@@ -247,7 +253,13 @@ class MobileReimbursementClient:
                 if response.status != 200:
                     if response.status in (401, 403):
                         self._token = None
-                    raise ReimbursementError("Mobile tariff request rejected")
+                    if response.status == 403:
+                        raise ReimbursementBlocked(
+                            "Mobile API refused access (HTTP 403)"
+                        )
+                    raise ReimbursementError(
+                        f"Mobile API request rejected (HTTP {response.status})"
+                    )
                 payload = await response.json()
         except (aiohttp.ClientError, TimeoutError, ValueError) as err:
             raise ReimbursementError("Mobile tariff endpoint unavailable") from err
@@ -281,7 +293,13 @@ class MobileReimbursementClient:
         if time.monotonic() < self._retry_after.get(operation, 0.0):
             raise ReimbursementError("Mobile source is in retry cooldown")
 
-    def _start_cooldown(self, operation: str) -> None:
+    def _start_cooldown(self, operation: str, err: ReimbursementError) -> None:
+        if isinstance(err, ReimbursementBlocked):
+            # A blocked API blocks every operation: back off all of them.
+            until = time.monotonic() + BLOCKED_RETRY_SECONDS
+            for name in ("tariff", "invoices"):
+                self._retry_after[name] = max(self._retry_after.get(name, 0.0), until)
+            return
         self._retry_after[operation] = time.monotonic() + REFRESH_SECONDS
 
     async def get_tariff(self, spot_id: str) -> float:
@@ -306,8 +324,8 @@ class MobileReimbursementClient:
             tariff = tariff_number(hcc.get("hccTariff"))
             if hcc.get("hccEnabled") is not True or tariff is None:
                 raise ReimbursementError("Mobile reimbursement tariff invalid")  # noqa: TRY301
-        except ReimbursementError:
-            self._start_cooldown("tariff")
+        except ReimbursementError as err:
+            self._start_cooldown("tariff", err)
             raise
         return tariff
 
@@ -329,7 +347,7 @@ class MobileReimbursementClient:
             result = data.get("getInvoices")
             if not isinstance(result, dict):
                 raise ReimbursementError("Mobile invoice data missing")  # noqa: TRY301
-        except ReimbursementError:
-            self._start_cooldown("invoices")
+        except ReimbursementError as err:
+            self._start_cooldown("invoices", err)
             raise
         return parse_invoices(result.get("items"))

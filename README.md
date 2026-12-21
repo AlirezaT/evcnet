@@ -59,6 +59,7 @@ After you log in (and enter the 2FA code, if asked), setup shows a **Reimburseme
 - **Use the 50five mobile API**: Off by default. Reads the home charging compensation (HCC) tariff in €/kWh from the 50five mobile GraphQL API. This is useful because on many accounts the EVC-net portal doesn't show the reimbursement rate.
 - **Mobile API address**: Prefilled with `https://lms.servicelayer.platform-01.plugz.dev/graphql`, the production server of the 50five app (run by Plugz). Must be an HTTPS address ending in `/graphql`.
 - **Override VAT with a fixed rate** / **Fixed VAT rate (%)**: Off by default. With the mobile API on, the VAT rate is read automatically from your latest reimbursement invoice. Turn the override on only if that rate is wrong for you; then the fixed rate is always used.
+- **Fixed tariff excl. VAT (€/kWh)**: 0 (off) by default. Used as a last resort when no live source has a tariff, for example when the mobile API is off or stops answering. Enter the highest rate you have been paid, excluding VAT (the rate shown in the 50five app divided by 1 + VAT).
 
 With the mobile API on, the integration also reads your reimbursement invoices (every 6 hours) for the invoice sensors below. Invoices that cover several chargers are split between them by charged energy.
 
@@ -66,9 +67,16 @@ Risks of the mobile API:
 
 - It isn't an official public API. Requests identify themselves with the 50five app's client ID, so 50five or Plugz may change or block it without notice.
 - Your saved EVC-net email and password are sent to the address you enter. Only use an address you trust.
-- Portal login, 2FA and charger control aren't affected. If the API fails, only the tariff sensors become unknown.
+- Portal login, 2FA and charger control aren't affected. If the API stops answering, the tariff falls back as described below, and a single warning is logged per outage.
 
-Without the mobile API, the tariff falls back to the portal's `REIMBURSEMENT_TARIFF` field when it has a value (on some accounts this field is empty). The generic `TARIFF` field is never used, as it can be a charging fee rather than a reimbursement. Tariffs refresh every 15 minutes.
+The tariff is resolved in this order, and refreshes every 15 minutes:
+
+1. The mobile API's HCC tariff (`tariff_source: mobile_hcc`).
+2. The portal's `REIMBURSEMENT_TARIFF` field, when it has a value (on some accounts it is empty) — `portal_reimbursement`. The generic `TARIFF` field is never used, as it can be a charging fee rather than a reimbursement.
+3. The **highest** tariff the mobile API has returned since Home Assistant started — `mobile_hcc_highest_known`. The payout rate only ever goes up, so the highest known rate is the safe estimate for energy management.
+4. The fixed tariff from the options — `user_configured`. This one survives restarts, so it is worth filling in.
+
+When the mobile API answers HTTP 403 (it refuses non-app clients), the integration pauses both tariff and invoice queries for 6 hours instead of retrying every 15 minutes, and stops resending your credentials that often.
 
 ## Available Entities
 

@@ -1,7 +1,7 @@
 # ruff: noqa: SLF001
 """Tests for the optional reimbursement tariff source."""
 
-from datetime import timedelta
+from datetime import date, timedelta
 from typing import Any, Self
 from unittest.mock import AsyncMock, MagicMock
 
@@ -10,6 +10,7 @@ import pytest
 from custom_components.evcnet.coordinator import EvcNetCoordinator
 from custom_components.evcnet.reimbursement import (
     MobileReimbursementClient,
+    ReimbursementBlocked,
     ReimbursementData,
     ReimbursementError,
     tariff_number,
@@ -141,11 +142,14 @@ async def test_get_tariff_http_error_clears_token() -> None:
     assert client._token is None
 
 
-def _coordinator(mobile: Any = None) -> EvcNetCoordinator:
+def _coordinator(mobile: Any = None, fixed: float | None = None) -> EvcNetCoordinator:
     coordinator = object.__new__(EvcNetCoordinator)
     coordinator._reimbursement_client = mobile
     coordinator._reimbursement_vat_percent = None
+    coordinator._reimbursement_fixed_tariff = fixed
     coordinator._reimbursement_cache = {}
+    coordinator._reimbursement_highest = {}
+    coordinator._reimbursement_warned = False
     coordinator._spots_updated = dt_util.utcnow()
     return coordinator
 
@@ -195,3 +199,67 @@ async def test_coordinator_caches_reimbursement() -> None:
     coordinator._reimbursement_cache["spot-1"] = (stamp - timedelta(hours=1), data)
     await coordinator._async_get_reimbursement({}, "spot-1")
     assert mobile.get_tariff.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_coordinator_keeps_highest_known_tariff_when_api_breaks() -> None:
+    """An outage keeps the highest rate seen, never a lower earlier one."""
+    mobile = MagicMock()
+    mobile.get_tariff = AsyncMock(
+        side_effect=[0.3042, 0.2800, ReimbursementBlocked("HTTP 403")]
+    )
+    coordinator = _coordinator(mobile, fixed=0.25)
+
+    first = await coordinator._async_get_reimbursement({}, "spot-1")
+    assert (first.tariff, first.source) == (0.3042, "mobile_hcc")
+
+    coordinator._reimbursement_cache.clear()
+    assert (await coordinator._async_get_reimbursement({}, "spot-1")).tariff == 0.28
+
+    coordinator._reimbursement_cache.clear()
+    kept = await coordinator._async_get_reimbursement({}, "spot-1")
+    assert (kept.tariff, kept.source) == (0.3042, "mobile_hcc_highest_known")
+    assert kept.updated_at == first.updated_at
+
+
+@pytest.mark.asyncio
+async def test_coordinator_uses_fixed_tariff_as_last_resort() -> None:
+    """With no live source at all, the configured rate keeps the sensors alive."""
+    mobile = MagicMock()
+    mobile.get_tariff = AsyncMock(side_effect=ReimbursementBlocked("HTTP 403"))
+    coordinator = _coordinator(mobile, fixed=0.3042)
+
+    result = await coordinator._async_get_reimbursement({"TARIFF": "0.50"}, "spot-1")
+    assert (result.tariff, result.source) == (0.3042, "user_configured")
+    assert (
+        await _coordinator(mobile)._async_get_reimbursement({}, "spot-2")
+        == ReimbursementData()
+    )
+
+
+@pytest.mark.asyncio
+async def test_coordinator_warns_once_per_outage() -> None:
+    """A blocked API logs one warning, not one every refresh."""
+    mobile = MagicMock()
+    mobile.get_tariff = AsyncMock(side_effect=ReimbursementBlocked("HTTP 403"))
+    coordinator = _coordinator(mobile)
+
+    await coordinator._async_get_reimbursement({}, "spot-1")
+    assert coordinator._reimbursement_warned is True
+    coordinator._reimbursement_cache.clear()
+    await coordinator._async_get_reimbursement({}, "spot-1")
+    assert mobile.get_tariff.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_forbidden_backs_off_every_operation() -> None:
+    """HTTP 403 means the whole API is refusing us: pause tariff and invoices."""
+    client, session = _client(_Response({}, status=403))
+
+    with pytest.raises(ReimbursementBlocked, match="403"):
+        await client.get_tariff("spot-1")
+    with pytest.raises(ReimbursementError, match="cooldown"):
+        await client.get_tariff("spot-1")
+    with pytest.raises(ReimbursementError, match="cooldown"):
+        await client.get_invoices(date(2025, 1, 1))
+    assert session.post.call_count == 1

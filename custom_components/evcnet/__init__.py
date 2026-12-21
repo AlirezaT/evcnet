@@ -18,6 +18,7 @@ from .const import (
     CONF_BASE_URL,
     CONF_MOBILE_ENDPOINT,
     CONF_MOBILE_REIMBURSEMENT,
+    CONF_REIMBURSEMENT_TARIFF,
     CONF_REIMBURSEMENT_VAT,
     CONF_REIMBURSEMENT_VAT_ENABLED,
     CONF_SELECTED_CARD_IDS,
@@ -111,6 +112,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: EvcNetConfigEntry) -> bo
         ),
         reimbursement_client=mobile_client,
         reimbursement_vat_percent=vat,
+        reimbursement_fixed_tariff=entry.options.get(CONF_REIMBURSEMENT_TARIFF) or None,
     )
 
     # The mobile session is created during entry setup, so Home Assistant

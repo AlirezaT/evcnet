@@ -10,11 +10,14 @@ CONF_MOBILE_REIMBURSEMENT = "mobile_reimbursement_enabled"
 CONF_MOBILE_ENDPOINT = "mobile_reimbursement_endpoint"
 CONF_REIMBURSEMENT_VAT = "reimbursement_vat_percent"
 CONF_REIMBURSEMENT_VAT_ENABLED = "reimbursement_vat_enabled"
+# Fixed tariff (EUR/kWh excl. VAT) used when no live source has a value; 0 = off
+CONF_REIMBURSEMENT_TARIFF = "reimbursement_tariff_fallback"
 REIMBURSEMENT_OPTIONS = (
     CONF_MOBILE_REIMBURSEMENT,
     CONF_MOBILE_ENDPOINT,
     CONF_REIMBURSEMENT_VAT,
     CONF_REIMBURSEMENT_VAT_ENABLED,
+    CONF_REIMBURSEMENT_TARIFF,
 )
 
 # Default values

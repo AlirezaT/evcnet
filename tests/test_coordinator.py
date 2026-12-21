@@ -25,6 +25,9 @@ def _bare_coordinator() -> EvcNetCoordinator:
     coordinator._reimbursement_client = None
     coordinator._reimbursement_vat_percent = None
     coordinator._reimbursement_cache = {}
+    coordinator._reimbursement_highest = {}
+    coordinator._reimbursement_fixed_tariff = None
+    coordinator._reimbursement_warned = False
     coordinator._invoices = None
     coordinator._invoices_updated = None
     coordinator._invoices_warned = False

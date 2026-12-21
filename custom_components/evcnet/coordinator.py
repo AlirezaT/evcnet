@@ -73,6 +73,7 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, EvcSpotData]]):
         selected_channel_ids: dict[str, str] | None = None,
         reimbursement_client: MobileReimbursementClient | None = None,
         reimbursement_vat_percent: float | None = None,
+        reimbursement_fixed_tariff: float | None = None,
     ) -> None:
         """Initialize coordinator."""
         super().__init__(
@@ -84,7 +85,13 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, EvcSpotData]]):
         self.client = client
         self._reimbursement_client = reimbursement_client
         self._reimbursement_vat_percent = reimbursement_vat_percent
+        self._reimbursement_fixed_tariff = reimbursement_fixed_tariff
         self._reimbursement_cache: dict[str, tuple[datetime, ReimbursementData]] = {}
+        # Highest tariff the mobile API has returned, kept while it is unavailable:
+        # the rate only ever goes up, so the newest known value is never an
+        # underestimate of what is actually paid out.
+        self._reimbursement_highest: dict[str, ReimbursementData] = {}
+        self._reimbursement_warned = False
         self._spots_updated: datetime | None = None
         self._invoices: list[RawInvoice] | None = None
         self._invoices_updated: datetime | None = None
@@ -367,10 +374,11 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, EvcSpotData]]):
             self._invoices = await self._reimbursement_client.get_invoices(
                 date(today.year - 1, 1, 1)
             )
-        except ReimbursementError:
+        except ReimbursementError as err:
             if not self._invoices_warned:
                 _LOGGER.warning(
-                    "Reimbursement invoices unavailable; keeping last known data"
+                    "Reimbursement invoices unavailable (%s); keeping last known data",
+                    err,
                 )
                 self._invoices_warned = True
             return
@@ -389,11 +397,23 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, EvcSpotData]]):
         if self._reimbursement_client is not None:
             try:
                 tariff = await self._reimbursement_client.get_tariff(str(spot_id))
+            except ReimbursementError as err:
+                # Warn once per outage; retries during a cooldown stay quiet.
+                if not self._reimbursement_warned:
+                    _LOGGER.warning(
+                        "Mobile reimbursement tariff unavailable (%s); using the "
+                        "last known or fixed tariff. Charger control is unaffected",
+                        err,
+                    )
+                    self._reimbursement_warned = True
+            else:
+                if self._reimbursement_warned:
+                    _LOGGER.info("Mobile reimbursement tariff available again")
+                    self._reimbursement_warned = False
                 result = ReimbursementData(tariff, "mobile_hcc", now)
-            except ReimbursementError:
-                _LOGGER.warning(
-                    "Optional reimbursement source unavailable; charger control remains active"
-                )
+                best = self._reimbursement_highest.get(spot_id)
+                if best is None or best.tariff is None or tariff >= best.tariff:
+                    self._reimbursement_highest[spot_id] = result
         if (
             result.tariff is None
             and self._spots_updated is not None
@@ -405,8 +425,23 @@ class EvcNetCoordinator(DataUpdateCoordinator[dict[str, EvcSpotData]]):
                 result = ReimbursementData(
                     tariff, "portal_reimbursement", self._spots_updated
                 )
+        if result.tariff is None:
+            result = self._fallback_tariff(spot_id)
         self._reimbursement_cache[spot_id] = (now, result)
         return result
+
+    def _fallback_tariff(self, spot_id: str) -> ReimbursementData:
+        """Fall back to the highest rate known: the payout rate only goes up."""
+        best = self._reimbursement_highest.get(spot_id)
+        fixed = self._reimbursement_fixed_tariff
+        if best is not None and best.tariff is not None:
+            if fixed is None or best.tariff >= fixed:
+                return ReimbursementData(
+                    best.tariff, "mobile_hcc_highest_known", best.updated_at
+                )
+        if fixed is not None:
+            return ReimbursementData(fixed, "user_configured", None)
+        return ReimbursementData()
 
     async def _async_process_customer_and_cards(
         self,
